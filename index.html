@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Audio Reader</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+    body { background: #0d0d0d; color: #f5f5f5; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+
+    .top-bar { padding: 14px; background: #1a1a1a; border-bottom: 1px solid #2c2c2c; display: flex; flex-direction: column; gap: 10px; }
+    .cam-row { display: flex; gap: 10px; }
+
+    .cam-btn {
+      flex: 1; background: #262626; color: #fff; padding: 12px 8px; border-radius: 10px;
+      border: 1px solid #3f3f46; font-weight: 600; font-size: 15px; text-align: center; cursor: pointer; display: block;
+    }
+    .cam-btn.ready { background: #14532d; border-color: #22c55e; color: #dcfce7; }
+    input[type="file"] { display: none; }
+
+    .key-btn {
+      width: 44px; flex: none; background: transparent; border: 1px solid #3f3f46; border-radius: 10px;
+      font-size: 18px; cursor: pointer; opacity: 0.6;
+    }
+
+    .start-btn {
+      background: #2563eb; color: #fff; padding: 14px; border-radius: 10px; border: none;
+      font-weight: 700; font-size: 16px; text-align: center; cursor: pointer; width: 100%;
+    }
+    .start-btn:disabled { background: #1e293b; color: #64748b; cursor: not-allowed; }
+
+    .speed-control { display: flex; align-items: center; justify-content: space-between; font-size: 14px; color: #bbb; margin-top: 2px; }
+    input[type="range"] { width: 65%; accent-color: #2563eb; }
+
+    #touchZone {
+      flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; align-items: center;
+      padding: 24px; text-align: center; user-select: none; -webkit-user-select: none; cursor: pointer;
+    }
+    #touchZone:active { background: #1a1a1a; }
+    #statusIcon { font-size: 48px; margin-bottom: 12px; }
+    #statusText { font-size: 20px; font-weight: 600; color: #e5e5e5; margin-bottom: 12px; }
+    #previewText { font-size: 14px; color: #888; max-height: 140px; overflow-y: auto; line-height: 1.4; white-space: pre-line; }
+
+    .overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.85); display: flex; justify-content: center; align-items: flex-start; padding: 60px 18px; z-index: 10; }
+    .overlay[hidden] { display: none; }
+    .dialog { width: 100%; max-width: 380px; background: #1a1a1a; border: 1px solid #3f3f46; border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+    .dialog h2 { font-size: 18px; }
+    .dialog p { font-size: 14px; color: #bbb; line-height: 1.4; overflow-wrap: anywhere; }
+    .dialog p.error { color: #fca5a5; }
+    .dialog a { color: #60a5fa; }
+    /* 16px verhindert, dass Safari beim Antippen hineinzoomt */
+    .dialog input { width: 100%; font-size: 16px; padding: 12px; border-radius: 10px; border: 1px solid #3f3f46; background: #0d0d0d; color: #fff; }
+    .dialog button { padding: 12px; border-radius: 10px; border: 1px solid #3f3f46; background: #262626; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+    .dialog button.primary { background: #2563eb; border-color: #2563eb; }
+    .dialog button.danger { color: #fca5a5; }
+  </style>
+</head>
+<body>
+
+  <div class="top-bar">
+    <div class="cam-row">
+      <label for="cam1" id="btn1" class="cam-btn">📷 Seite 1</label>
+      <input type="file" id="cam1" accept="image/*" capture="environment" />
+
+      <label for="cam2" id="btn2" class="cam-btn">📷 Seite 2</label>
+      <input type="file" id="cam2" accept="image/*" capture="environment" />
+
+      <button type="button" id="keyBtn" class="key-btn" aria-label="API-Key verwalten">🔑</button>
+    </div>
+
+    <button id="startBtn" class="start-btn" disabled>▶️ Auswerten & Vorlesen</button>
+
+    <div class="speed-control">
+      <span>Tempo: <strong id="speedVal">0.70x</strong></span>
+      <input type="range" id="speedSlider" min="0.4" max="1.2" step="0.05" value="0.70" />
+    </div>
+  </div>
+
+  <div id="touchZone">
+    <div id="statusIcon">⏸️ / ▶️</div>
+    <div id="statusText">Bereit – Seite 1 (und 2) aufnehmen</div>
+    <div id="previewText">Ring drücken oder tippen zum Pausieren & Fortsetzen</div>
+  </div>
+
+  <div id="keyOverlay" class="overlay" hidden>
+    <form id="keyForm" class="dialog">
+      <h2>Gemini API-Key</h2>
+      <p id="keyMessage"></p>
+      <input type="password" id="keyInput" placeholder="Key hier einfügen" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" />
+      <p>Neuen Key erstellen: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>. Er wird nur in diesem Browser gespeichert.</p>
+      <button type="submit" class="primary">Speichern</button>
+      <button type="button" id="keyDelete" class="danger">Gespeicherten Key löschen</button>
+      <button type="button" id="keyCancel">Abbrechen</button>
+    </form>
+  </div>
+
+  <script>
+    // Modellname an einer Stelle, falls Google ihn wieder ablöst
+    const MODEL = 'gemini-3.8-flash';
+    const KEY_STORAGE = 'gemini_api_key';
+
+    const cam1 = document.getElementById('cam1');
+    const cam2 = document.getElementById('cam2');
+    const btn1 = document.getElementById('btn1');
+    const btn2 = document.getElementById('btn2');
+    const startBtn = document.getElementById('startBtn');
+    const speedSlider = document.getElementById('speedSlider');
+    const speedVal = document.getElementById('speedVal');
+    const touchZone = document.getElementById('touchZone');
+    const statusIcon = document.getElementById('statusIcon');
+    const statusText = document.getElementById('statusText');
+    const previewText = document.getElementById('previewText');
+    const keyBtn = document.getElementById('keyBtn');
+    const keyOverlay = document.getElementById('keyOverlay');
+    const keyForm = document.getElementById('keyForm');
+    const keyMessage = document.getElementById('keyMessage');
+    const keyInput = document.getElementById('keyInput');
+    const keyDelete = document.getElementById('keyDelete');
+    const keyCancel = document.getElementById('keyCancel');
+
+    let imgBase64_1 = null;
+    let imgBase64_2 = null;
+
+    const savedSpeed = localStorage.getItem('speech_speed') || '0.70';
+    speedSlider.value = savedSpeed;
+    speedVal.textContent = parseFloat(savedSpeed).toFixed(2) + 'x';
+
+    speedSlider.addEventListener('input', () => {
+      speedVal.textContent = parseFloat(speedSlider.value).toFixed(2) + 'x';
+      localStorage.setItem('speech_speed', speedSlider.value);
+    });
+
+    let isPaused = false;
+
+    // ---------- API-Key ----------
+
+    function getApiKey() {
+      return (localStorage.getItem(KEY_STORAGE) || '').trim();
+    }
+
+    function openKeyDialog(message, isError = false) {
+      keyMessage.textContent = message || (getApiKey()
+        ? 'Ein Key ist gespeichert. Gib einen neuen ein, um ihn zu ersetzen.'
+        : 'Bitte gib einmalig deinen Gemini API-Key ein.');
+      keyMessage.classList.toggle('error', isError);
+      keyDelete.hidden = !getApiKey();
+      keyInput.value = '';
+      keyOverlay.hidden = false;
+    }
+
+    function closeKeyDialog() {
+      keyInput.value = '';
+      keyOverlay.hidden = true;
+    }
+
+    keyForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const key = keyInput.value.trim();
+      if (!key) {
+        keyMessage.textContent = 'Das Feld ist leer – bitte den Key einfügen.';
+        keyMessage.classList.add('error');
+        return;
+      }
+      try {
+        localStorage.setItem(KEY_STORAGE, key);
+      } catch {
+        keyMessage.textContent = 'Speichern nicht möglich. Bitte den privaten Modus in Safari ausschalten.';
+        keyMessage.classList.add('error');
+        return;
+      }
+      closeKeyDialog();
+      statusIcon.textContent = '🔑';
+      statusText.textContent = 'Key gespeichert';
+      previewText.textContent = '';
+    });
+
+    keyDelete.addEventListener('click', () => {
+      localStorage.removeItem(KEY_STORAGE);
+      openKeyDialog('Key gelöscht. Du kannst direkt einen neuen eingeben.');
+    });
+
+    keyCancel.addEventListener('click', closeKeyDialog);
+    keyBtn.addEventListener('click', () => openKeyDialog());
+
+    if (!getApiKey()) openKeyDialog();
+
+    // ---------- Bilder ----------
+
+    function resizeAndConvertToBase64(file) {
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            const maxDim = 1280;
+            let w = img.width, h = img.height;
+            if (w > maxDim || h > maxDim) {
+              if (w > h) { h = Math.round(h * maxDim / w); w = maxDim; }
+              else { w = Math.round(w * maxDim / h); h = maxDim; }
+            }
+            canvas.width = w;
+            canvas.height = h;
+            canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', 0.8).split(',')[1]);
+          };
+          img.src = e.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    cam1.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      btn1.textContent = '⏳ Lädt...';
+      imgBase64_1 = await resizeAndConvertToBase64(file);
+      btn1.textContent = '✅ Seite 1';
+      btn1.classList.add('ready');
+      startBtn.disabled = false;
+      statusText.textContent = 'Seite 1 bereit (jetzt Seite 2 oder Start)';
+    });
+
+    cam2.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      btn2.textContent = '⏳ Lädt...';
+      imgBase64_2 = await resizeAndConvertToBase64(file);
+      btn2.textContent = '✅ Seite 2';
+      btn2.classList.add('ready');
+      startBtn.disabled = false;
+      statusText.textContent = 'Beide Seiten bereit – Start drücken';
+    });
+
+    // ---------- Vorlesen ----------
+
+    function speakText(text) {
+      window.speechSynthesis.cancel();
+      isPaused = false;
+
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'de-DE';
+      utterance.rate = parseFloat(speedSlider.value);
+
+      utterance.onstart = () => {
+        statusIcon.textContent = '🔊';
+        statusText.textContent = 'Liest vor... (Klick = Pause)';
+      };
+      utterance.onend = () => {
+        statusIcon.textContent = '✅';
+        statusText.textContent = 'Fertig vorgelesen';
+      };
+
+      window.speechSynthesis.speak(utterance);
+    }
+
+    // ---------- Auswerten ----------
+
+    function isKeyError(status, error) {
+      const reasons = (error.details || []).map((d) => d.reason);
+      return status === 401 || status === 403 ||
+        reasons.includes('API_KEY_INVALID') ||
+        /api key/i.test(error.message || '');
+    }
+
+    startBtn.addEventListener('click', async () => {
+      if (!imgBase64_1 && !imgBase64_2) return;
+
+      const apiKey = getApiKey();
+      if (!apiKey) {
+        openKeyDialog('Es ist noch kein API-Key gespeichert.', true);
+        return;
+      }
+
+      window.speechSynthesis.cancel();
+      // iOS Safari erlaubt Sprachausgabe erst, wenn sie direkt durch einen Tipp gestartet wurde
+      window.speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
+
+      startBtn.disabled = true;
+      statusIcon.textContent = '⏳';
+      statusText.textContent = 'Analysiere Bilder...';
+      previewText.textContent = '';
+
+      try {
+        const prompt = `Lies die Aufgaben auf allen hochgeladenen Bildern (Seite 1 und ggf. Seite 2) der Reihe nach und gib die Lösungen so aus, dass man sie über Kopfhörer perfekt mitschreiben kann. Halte dich strikt an diese Regeln:
+1. Schreibe alle Antworten maximal kompakt, einfach und direkt auf den Punkt ohne Einleitungen, Erklärungen oder Füllwörter. Nenne nur kurz die Aufgabennummer oder Teilaufgabe und direkt die Lösung.
+2. Ignoriere alle Aufgaben oder Teilaufgaben, bei denen etwas gezeichnet, skizziert oder grafisch dargestellt werden soll, komplett. Erwähne sie gar nicht erst.
+3. Wenn Programmcode oder SQL gefragt ist, diktiere den Code so einfach wie möglich Zeile für Zeile zum Mitschreiben. Schreibe dabei ALLE Sonderzeichen als gesprochene Wörter aus, damit die Sprachausgabe sie nicht verschluckt: z. B. "Klammer auf", "Klammer zu", "geschweifte Klammer auf", "geschweifte Klammer zu", "eckige Klammer auf", "eckige Klammer zu", "Anführungszeichen", "Semikolon", "Doppelpunkt", "Gleichheitszeichen", "Punkt", "Komma", "neue Zeile" oder "eingerückt".
+4. Verwende im gesamten Text keine Markdown-Zeichen wie Sternchen, Rauten oder Code-Blöcke.`;
+
+        const parts = [{ text: prompt }];
+        if (imgBase64_1) parts.push({ inline_data: { mime_type: 'image/jpeg', data: imgBase64_1 } });
+        if (imgBase64_2) parts.push({ inline_data: { mime_type: 'image/jpeg', data: imgBase64_2 } });
+
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
+
+        // Key im Header statt in der URL: keine Tippfehler bei ?key= und er landet nicht in URL-Protokollen
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: parts }]
+          })
+        });
+
+        const data = await response.json();
+
+        if (data.error) {
+          if (isKeyError(response.status, data.error)) {
+            statusIcon.textContent = '🔑';
+            statusText.textContent = 'API-Key ungültig';
+            previewText.textContent = data.error.message;
+            openKeyDialog(`Google hat den Key abgelehnt: ${data.error.message}`, true);
+            startBtn.disabled = false; // Fotos bleiben erhalten
+            return;
+          }
+          throw new Error(data.error.message);
+        }
+
+        const answer = (data.candidates?.[0]?.content?.parts || [])
+          .filter((p) => p.text && !p.thought)
+          .map((p) => p.text)
+          .join('');
+        if (!answer) throw new Error('Keine Antwort erhalten. Bitte noch einmal versuchen.');
+
+        previewText.textContent = answer;
+        speakText(answer);
+
+        // Reset für den nächsten Durchgang
+        imgBase64_1 = null;
+        imgBase64_2 = null;
+        btn1.textContent = '📷 Seite 1';
+        btn2.textContent = '📷 Seite 2';
+        btn1.classList.remove('ready');
+        btn2.classList.remove('ready');
+        cam1.value = '';
+        cam2.value = '';
+      } catch (err) {
+        statusIcon.textContent = '❌';
+        statusText.textContent = 'Fehler';
+        previewText.textContent = err.message;
+        startBtn.disabled = false;
+      }
+    });
+
+    touchZone.addEventListener('click', () => {
+      if (!window.speechSynthesis.speaking) return;
+
+      if (isPaused) {
+        window.speechSynthesis.resume();
+        isPaused = false;
+        statusIcon.textContent = '🔊';
+        statusText.textContent = 'Liest vor... (Klick = Pause)';
+      } else {
+        window.speechSynthesis.pause();
+        isPaused = true;
+        statusIcon.textContent = '⏸️';
+        statusText.textContent = 'Pausiert (Klick = Weiter)';
+      }
+    });
+  </script>
+</body>
+</html>
